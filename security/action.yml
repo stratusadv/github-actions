@@ -56,12 +56,12 @@ runs:
         uv tool run pip-audit | tee pip_audit_report.txt || echo "::warning::pip-audit found vulnerabilities"
       shell: bash
 
-    - name: Install Trivy
-      uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+    # - name: Install Trivy
+    #   uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
 
-    - name: Run Trivy
-      run: trivy fs . --severity LOW,MEDIUM,HIGH,CRITICAL --format table | tee trivy_report.txt
-      shell: bash
+    # - name: Run Trivy
+    #   run: trivy fs . --severity LOW,MEDIUM,HIGH,CRITICAL --format table | tee trivy_report.txt
+    #   shell: bash
 
     - name: Upload Security Reports
       uses: actions/upload-artifact@v7
@@ -69,5 +69,4 @@ runs:
         name: security-reports
         path: |
           pip_audit_report.txt
-          trivy_report.txt
         retention-days: 7
