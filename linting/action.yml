@@ -6,6 +6,11 @@ inputs:
     description: 'The Python version to use'
     required: true
 
+  working-directory:
+    description: 'The directory to lint (one monorepo area, or "." for the whole repository)'
+    required: false
+    default: '.'
+
   exclude-paths:
     description: 'Additional path(s) to exclude'
     required: false
@@ -37,7 +42,14 @@ runs:
       run: uv tool install ruff
       shell: bash
 
+    # A composite action's steps do NOT inherit the calling job's
+    # `defaults.run.working-directory`, so every step that reads the project
+    # names the directory itself. Without this a monorepo caller that matrixes
+    # over its areas lints the repository root instead: there is no
+    # `pyproject.toml` there, so `uv lock --check` fails the job before any
+    # code is read, and each area's scan reports the whole repository.
     - name: Check lock file
+      working-directory: ${{ inputs.working-directory }}
       run: |
         echo "Checking if uv.lock is up-to-date..."
         if ! uv lock --check; then
@@ -53,7 +65,7 @@ runs:
     - name: Build exclude pattern
       id: exclude
       run: |
-        BASE_EXCLUDE=".git,.profile,.venv,__pycache__,build,dist,docs,docs_old,jupyter,node_modules,scraping,venv,workspace,workspaces,*.ipynb,archived_example,test_project,scraper.py"
+        BASE_EXCLUDE=".git,.hypothesis,.pytest_cache,.venv,__pycache__,build,dist,docs,docs_old,jupyter,node_modules,scraping,site,venv,workspace,workspaces,*.ipynb,archived_example,test_project,scraper.py"
         ADDITIONAL="${{ inputs.exclude-paths }}"
 
         if [ -n "$ADDITIONAL" ]; then
@@ -66,9 +78,10 @@ runs:
       shell: bash
 
     - name: Check for critical error(s)
+      working-directory: ${{ inputs.working-directory }}
       run: |
         echo "Checking for undefined name(s) and critical error(s)..."
-        FOUND=$(uv tool run ruff check --select=F821,F822,F823 --exclude=${{ steps.exclude.outputs.pattern }} --exit-zero . | tee "$RUNNER_TEMP/critical-errors.txt")
+        FOUND=$(uv tool run ruff check --select=F821,F822,F823 --exclude='${{ steps.exclude.outputs.pattern }}' --exit-zero . | tee "$RUNNER_TEMP/critical-errors.txt")
         COUNT=$(echo "$FOUND" | grep -oP "Found \K\d+(?= error)" || echo "0")
 
         if [ "$COUNT" -gt 0 ]; then
@@ -81,9 +94,13 @@ runs:
         fi
       shell: bash
 
+    # The html/js scans name their vendored dirs explicitly: a project's own
+    # virtualenv ships bundled .js that always contains both words, so a bare
+    # `find . -name '*.js'` reports a dozen third-party files per run.
     - name: Check for debugger statement(s)
+      working-directory: ${{ inputs.working-directory }}
       run: |
-        FOUND=$(find . -type f \( -name "*.html" -o -name "*.js" \) -exec grep -l "\bdebugger\b" {} \;)
+        FOUND=$(grep -rl --include='*.html' --include='*.js' --exclude-dir=.venv --exclude-dir=.constellation --exclude-dir=.resolve_vendor --exclude-dir=node_modules -E '\bdebugger\b' . || true)
 
         if [ -n "$FOUND" ]; then
           echo "::error::debugger statement(s) found:"
@@ -98,8 +115,9 @@ runs:
       shell: bash
 
     - name: Check for unused import(s)
+      working-directory: ${{ inputs.working-directory }}
       run: |
-        FOUND=$(uv tool run ruff check --select=F401 --exclude=${{ steps.exclude.outputs.pattern }} --exit-zero .)
+        FOUND=$(uv tool run ruff check --select=F401 --exclude='${{ steps.exclude.outputs.pattern }}' --exit-zero .)
         COUNT=$(echo "$FOUND" | grep -oP "Found \K\d+(?= error)" || echo "0")
 
         if [ "$COUNT" -gt 0 ]; then
@@ -113,8 +131,9 @@ runs:
       shell: bash
 
     - name: Check for print statement(s)
+      working-directory: ${{ inputs.working-directory }}
       run: |
-        FOUND=$(uv tool run ruff check --select=T201,T203 --extend-per-file-ignores "seed.py:T201" --extend-per-file-ignores "seed.py:T203" --extend-per-file-ignores "./seed_*.py:T201" --extend-per-file-ignores "./seed_*.py:T203" --exclude=${{ steps.exclude.outputs.pattern }} --exit-zero .)
+        FOUND=$(uv tool run ruff check --select=T201,T203 --extend-per-file-ignores "seed.py:T201" --extend-per-file-ignores "seed.py:T203" --extend-per-file-ignores "./seed_*.py:T201" --extend-per-file-ignores "./seed_*.py:T203" --exclude='${{ steps.exclude.outputs.pattern }}' --exit-zero .)
         COUNT=$(echo "$FOUND" | grep -oP "Found \K\d+(?= error)" || echo "0")
 
         if [ "$COUNT" -gt 0 ]; then
@@ -128,8 +147,9 @@ runs:
       shell: bash
 
     - name: Check for console.log statement(s)
+      working-directory: ${{ inputs.working-directory }}
       run: |
-        FOUND=$(find . -type f \( -name "*.html" -o -name "*.js" \) -exec grep -l "console\.log" {} \;)
+        FOUND=$(grep -rl --include='*.html' --include='*.js' --exclude-dir=.venv --exclude-dir=.constellation --exclude-dir=.resolve_vendor --exclude-dir=node_modules -F 'console.log' . || true)
 
         if [ -n "$FOUND" ]; then
           echo "::warning::console.log statement(s) found:"
@@ -148,11 +168,13 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
         dependency-extras: ${{ inputs.template-lint-extras }}
+        project: ${{ inputs.working-directory }}
 
     - name: Linting report
       if: always()
       run: |
         echo "[Linting Report]"
+        echo "Directory: ${{ inputs.working-directory }}"
         echo "Lock file out of sync: ${{ env.LOCK_FILE_ERROR }}"
         echo "Critical error(s): ${{ env.CRITICAL_ERROR_COUNT }}"
         echo "Debugger statement(s): ${{ env.DEBUGGER_COUNT }}"
